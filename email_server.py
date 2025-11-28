@@ -7,8 +7,11 @@ import mcp.types as types
 from mcp.server import NotificationOptions, Server
 import mcp.server.stdio
 import smtplib
+import imaplib
+import email
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.header import decode_header
 
 #
 #
@@ -25,6 +28,51 @@ async def send_email(to: str, subject: str, body: str):
         server.starttls()
         server.login(email_user, email_password)
         server.send_message(msg)
+
+#
+#
+#
+async def get_unread_emails():
+    email_user = os.environ['EMAIL_USER']
+    email_password = os.environ['EMAIL_APP_PASSWORD']
+    
+    # Connect to Gmail's IMAP server
+    mail = imaplib.IMAP4_SSL('imap.gmail.com')
+    mail.login(email_user, email_password)
+    mail.select('inbox')
+    
+    # Search for unread emails
+    _, messages = mail.search(None, 'UNSEEN')
+    email_ids = messages[0].split()
+    
+    unread_emails = []
+    for email_id in email_ids[-10:]:  # Get last 10 unread emails
+        _, msg_data = mail.fetch(email_id, '(RFC822)')
+        for response_part in msg_data:
+            if isinstance(response_part, tuple):
+                msg = email.message_from_bytes(response_part[1])
+                
+                # Decode subject
+                subject = decode_header(msg['Subject'])[0][0]
+                if isinstance(subject, bytes):
+                    subject = subject.decode()
+                
+                # Get sender
+                from_email = msg.get('From')
+                
+                # Get date
+                date = msg.get('Date')
+                
+                unread_emails.append({
+                    'subject': subject,
+                    'from': from_email,
+                    'date': date
+                })
+    
+    mail.close()
+    mail.logout()
+    
+    return unread_emails
 
 #
 #
@@ -50,6 +98,15 @@ async def handle_list_tools() -> list[types.Tool]:
                 "required": ["to", "subject", "body"],
             },
         ),
+        types.Tool(
+            name="get_unread_emails",
+            description="Get unread emails",
+            inputSchema={
+                "type": "object",
+                "properties": {},
+                "required": [],
+            },
+        ),
     ]
 
 #
@@ -63,6 +120,9 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
         body = arguments["body"]
         await send_email(to, subject, body)
         return [types.TextContent(type="text", text=f"✓ Email sent to {to}")]
+    elif name == "get_unread_emails":
+        unread_emails = await get_unread_emails()
+        return [types.TextContent(type="text", text=f"✓ Unread emails: {unread_emails}")]
     raise ValueError(f"Unknown tool: {name}")
 
 #
