@@ -77,6 +77,51 @@ async def get_unread_emails():
 #
 #
 #
+async def get_all_emails_from_address(email_address: str):
+    email_user = os.environ['EMAIL_USER']
+    email_password = os.environ['EMAIL_APP_PASSWORD']
+    
+    # Connect to Gmail's IMAP server
+    mail = imaplib.IMAP4_SSL('imap.gmail.com')
+    mail.login(email_user, email_password)
+    mail.select('inbox')
+    
+    # Search for emails from the specified address
+    _, messages = mail.search(None, f'FROM "{email_address}"')
+    email_ids = messages[0].split()
+    
+    emails = []
+    for email_id in email_ids[-10:]:  # Get last 10 emails from the address
+        _, msg_data = mail.fetch(email_id, '(RFC822)')
+        for response_part in msg_data:
+            if isinstance(response_part, tuple):
+                msg = email.message_from_bytes(response_part[1])
+                
+                # Decode subject
+                subject = decode_header(msg['Subject'])[0][0]
+                if isinstance(subject, bytes):
+                    subject = subject.decode()
+                
+                # Get sender
+                from_email = msg.get('From')
+                
+                # Get date
+                date = msg.get('Date')
+                
+                emails.append({
+                    'subject': subject,
+                    'from': from_email,
+                    'date': date
+                })
+    
+    mail.close()
+    mail.logout()
+    
+    return emails
+
+#
+#
+#
 server = Server("email-server")
 
 #
@@ -107,6 +152,17 @@ async def handle_list_tools() -> list[types.Tool]:
                 "required": [],
             },
         ),
+        types.Tool(
+            name="get_all_emails_from_address",
+            description="Get all emails from a specific address",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "email_address": {"type": "string", "description": "Email address to search for"},
+                },
+                "required": ["email_address"],
+            },
+        ),
     ]
 
 #
@@ -123,6 +179,10 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
     elif name == "get_unread_emails":
         unread_emails = await get_unread_emails()
         return [types.TextContent(type="text", text=f"✓ Unread emails: {unread_emails}")]
+    elif name == "get_all_emails_from_address":
+        email_address = arguments["email_address"]
+        emails = await get_all_emails_from_address(email_address)
+        return [types.TextContent(type="text", text=f"✓ Emails from {email_address}: {emails}")]
     raise ValueError(f"Unknown tool: {name}")
 
 #
