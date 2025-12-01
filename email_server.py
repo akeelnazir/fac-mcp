@@ -122,6 +122,102 @@ async def get_all_emails_from_address(email_address: str):
 #
 #
 #
+async def get_email_content(email_address: str, subject: str):
+    email_user = os.environ['EMAIL_USER']
+    email_password = os.environ['EMAIL_APP_PASSWORD']
+    
+    try:
+        # Connect to Gmail's IMAP server
+        mail = imaplib.IMAP4_SSL('imap.gmail.com')
+        mail.login(email_user, email_password)
+        mail.select('inbox')
+        
+        # Search for emails from the specified address with the subject
+        _, messages = mail.search(None, f'FROM "{email_address}" SUBJECT "{subject}"')
+        email_ids = messages[0].split()
+        
+        if not email_ids:
+            mail.close()
+            mail.logout()
+            return {'error': f'No email found from {email_address} with subject "{subject}"'}
+        
+        # Get the most recent matching email (last in the list)
+        email_id = email_ids[-1]
+        
+        # Fetch the email content
+        status, msg_data = mail.fetch(email_id, '(RFC822)')
+        
+        if status != 'OK':
+            mail.close()
+            mail.logout()
+            return {'error': f'Failed to fetch email'}
+        
+        for response_part in msg_data:
+            if isinstance(response_part, tuple):
+                msg = email.message_from_bytes(response_part[1])
+                
+                # Decode subject
+                decoded_subject = decode_header(msg['Subject'])[0][0]
+                if isinstance(decoded_subject, bytes):
+                    decoded_subject = decoded_subject.decode()
+                
+                # Get sender and date
+                from_email = msg.get('From')
+                date = msg.get('Date')
+                
+                # Extract email content (handle multipart emails)
+                text_content = ""
+                html_content = ""
+                
+                if msg.is_multipart():
+                    for part in msg.walk():
+                        content_type = part.get_content_type()
+                        content_disposition = str(part.get("Content-Disposition"))
+                        
+                        # Skip attachments
+                        if "attachment" in content_disposition:
+                            continue
+                        
+                        try:
+                            body = part.get_payload(decode=True)
+                            if body:
+                                if content_type == "text/plain":
+                                    text_content = body.decode()
+                                elif content_type == "text/html":
+                                    html_content = body.decode()
+                        except:
+                            pass
+                else:
+                    # Not multipart - simple email
+                    content_type = msg.get_content_type()
+                    body = msg.get_payload(decode=True)
+                    if body:
+                        if content_type == "text/plain":
+                            text_content = body.decode()
+                        elif content_type == "text/html":
+                            html_content = body.decode()
+                
+                mail.close()
+                mail.logout()
+                
+                return {
+                    'subject': decoded_subject,
+                    'from': from_email,
+                    'date': date,
+                    'text_content': text_content,
+                    'html_content': html_content
+                }
+        
+        mail.close()
+        mail.logout()
+        return {'error': f'No email content found'}
+        
+    except Exception as e:
+        return {'error': f'Failed to retrieve email: {str(e)}'}
+
+#
+#
+#
 server = Server("email-server")
 
 #
@@ -163,6 +259,18 @@ async def handle_list_tools() -> list[types.Tool]:
                 "required": ["email_address"],
             },
         ),
+        types.Tool(
+            name="get_email_content",
+            description="Get email content by searching for emails from a specific address with a specific subject",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "email_address": {"type": "string", "description": "Email address to search for"},
+                    "subject": {"type": "string", "description": "Email subject to search for"},
+                },
+                "required": ["email_address", "subject"],
+            },
+        ),
     ]
 
 #
@@ -183,6 +291,11 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
         email_address = arguments["email_address"]
         emails = await get_all_emails_from_address(email_address)
         return [types.TextContent(type="text", text=f"✓ Emails from {email_address}: {emails}")]
+    elif name == "get_email_content":
+        email_address = arguments["email_address"]
+        subject = arguments["subject"]
+        content = await get_email_content(email_address, subject)
+        return [types.TextContent(type="text", text=f"✓ Email content: {content}")]
     raise ValueError(f"Unknown tool: {name}")
 
 #
