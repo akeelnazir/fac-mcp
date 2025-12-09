@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import time
 from mcp.server.models import InitializationOptions
 import mcp.types as types
 from mcp.server import NotificationOptions, Server
@@ -11,7 +12,7 @@ import imaplib
 import email
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from email.header import decode_header
+from email.header import decode_header, Header
 
 #
 #
@@ -218,6 +219,62 @@ async def get_email_content(email_address: str, subject: str):
 #
 #
 #
+async def create_draft_reply(email_address: str, subject: str, body: str):
+    """Create a draft email reply in Gmail using IMAP."""
+    email_user = os.environ['EMAIL_USER']
+    email_password = os.environ['EMAIL_APP_PASSWORD']
+    
+    try:
+        # Connect to Gmail's IMAP server
+        mail = imaplib.IMAP4_SSL('imap.gmail.com')
+        mail.login(email_user, email_password)
+        
+        # Find the correct Drafts folder name
+        # Gmail uses different folder names depending on locale/settings
+        drafts_folder = None
+        possible_drafts = ['[Gmail]/Drafts', 'Drafts', '[Google Mail]/Drafts', 'INBOX.Drafts']
+        
+        # List all folders to find the drafts folder
+        status, folders = mail.list()
+        if status == 'OK':
+            folder_list = [f.decode().split(' "/" ')[-1].strip('"') for f in folders]
+            for possible in possible_drafts:
+                if possible in folder_list:
+                    drafts_folder = possible
+                    break
+        
+        if not drafts_folder:
+            # Default to most common
+            drafts_folder = '[Gmail]/Drafts'
+        
+        # Create the email message
+        message = MIMEMultipart()
+        message['From'] = email_user
+        message['To'] = email_address
+        # Properly encode subject to handle emojis and Unicode characters
+        message['Subject'] = Header(subject, 'utf-8').encode()
+        message.attach(MIMEText(body, 'plain', 'utf-8'))
+        
+        # Append to Drafts folder
+        result = mail.append(drafts_folder, '', imaplib.Time2Internaldate(time.time()), 
+                            message.as_bytes())
+        
+        mail.logout()
+        
+        if result[0] == 'OK':
+            return {
+                'success': True,
+                'message': f'Draft created successfully for {email_address} in folder: {drafts_folder}'
+            }
+        else:
+            return {'error': f'Failed to create draft: {result}'}
+        
+    except Exception as e:
+        return {'error': f'Failed to create draft: {str(e)}'}
+    
+#
+#
+#
 server = Server("email-server")
 
 #
@@ -271,6 +328,19 @@ async def handle_list_tools() -> list[types.Tool]:
                 "required": ["email_address", "subject"],
             },
         ),
+        types.Tool(
+            name="create_draft_reply",
+            description="Create a draft email reply in Gmail",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "email_address": {"type": "string", "description": "Recipient email address"},
+                    "subject": {"type": "string", "description": "Email subject"},
+                    "body": {"type": "string", "description": "Email body content"},
+                },
+                "required": ["email_address", "subject", "body"],
+            },
+        ),
     ]
 
 #
@@ -296,6 +366,12 @@ async def handle_call_tool(name: str, arguments: dict) -> list[types.TextContent
         subject = arguments["subject"]
         content = await get_email_content(email_address, subject)
         return [types.TextContent(type="text", text=f"✓ Email content: {content}")]
+    elif name == "create_draft_reply":
+        email_address = arguments["email_address"]
+        subject = arguments["subject"]
+        body = arguments["body"]
+        result = await create_draft_reply(email_address, subject, body)
+        return [types.TextContent(type="text", text=f"✓ Draft creation result: {result}")]
     raise ValueError(f"Unknown tool: {name}")
 
 #
